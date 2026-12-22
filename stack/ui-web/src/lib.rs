@@ -4,6 +4,7 @@
 
 use json::quote;
 use std::cell::RefCell;
+use std::time::Duration;
 use ui::diff::Patch;
 use ui::element::Element;
 use ui_state::devtools;
@@ -11,6 +12,7 @@ use ui_state::events::{Control, Event, EventResult};
 use ui_state::gestures::Gestures;
 use ui_state::runtime::{App, Runtime};
 
+mod clock;
 pub mod console;
 pub mod emit;
 pub mod geo;
@@ -25,6 +27,7 @@ pub mod stream;
 mod touch;
 mod typed;
 
+pub use clock::ui_clock;
 pub use languages::languages;
 
 /// The browser host, `ui.js`: it mounts an app and draws its frames. A
@@ -142,6 +145,16 @@ pub const CUSTOM: u32 = 4;
 /// here, never sent, so the kinds from `TYPED` on stop short of them.
 pub const CONTACT: u32 = 1 << 16;
 
+/// The frame kind that runs the app's timers, with no path and no numbers or
+/// texts. `ui.js` sends it once the app is on the page, and then when the wait
+/// in the last answer is over.
+pub const TICK: u32 = 1 << 17;
+
+fn is_tick(mut input: &[u8]) -> bool {
+    let mut next = || word(&mut input);
+    (next(), next(), next(), next()) == (Some(TICK), Some(0), Some(0), Some(0)) && input.is_empty()
+}
+
 /// The first frame kind of the standard events that are not in `DELIVERED`:
 /// `TYPED + n` is `ui_state::events::names()[n]`. Its payload is that
 /// event's numbers and texts (`typed.rs`).
@@ -208,12 +221,16 @@ pub fn event(mut input: &[u8]) -> Option<(Vec<usize>, Event<'_>)> {
     Some((path, event))
 }
 
-type Dispatch = dyn FnMut(&[usize], Event<'_>) -> EventResult;
+// Delivers an event or, with none, runs the timers that are due. Then how long
+// until the next one is.
+type Dispatch = dyn FnMut(Option<(&[usize], Event<'_>)>) -> (EventResult, Option<Duration>);
 
 struct Page {
     dispatch: Box<Dispatch>,
     bytes: Vec<u8>,
     gestures: Gestures,
+    /// Whether the last wait sent was not null, so the host has a wake-up set.
+    waking: bool,
 }
 
 thread_local! {
@@ -228,14 +245,29 @@ pub fn start<A: App + 'static>(state: A::State) -> usize {
     console::take();
     devtools::detach_all();
     devtools::attach(console::Console);
+    // The app's time goes on from what its timers say now, so that one in the
+    // first state or the first view is not early on a page opened long ago.
+    let so_far = A::timers(&state).map_or(Duration::ZERO, |timers| timers.now());
+    let begun = clock::now();
+    let time = move || clock::now().saturating_sub(begun) + so_far;
     let mut app = Runtime::<A>::new(state);
     let mut frame = String::new();
     tree(app.shown(), &mut frame);
     let len = frame.len();
     PAGE.set(Some(Page {
-        dispatch: Box::new(move |path, event| app.event_at(path, event)),
+        dispatch: Box::new(move |event| {
+            let result = match event {
+                Some((path, event)) => {
+                    app.set_now(time());
+                    app.event_at(path, event)
+                }
+                None => EventResult { control: Control::default(), patches: app.tick(time()) },
+            };
+            (result, app.wait())
+        }),
         bytes: frame.into_bytes(),
         gestures: Gestures::default(),
+        waking: false,
     }));
     len
 }
@@ -287,9 +319,16 @@ pub fn exchange(next: Aside) -> Aside {
 pub extern "C" fn ui_event() -> usize {
     PAGE.with_borrow_mut(|slot| {
         let Some(page) = slot else { return 0 };
-        let Page { dispatch, bytes, gestures } = page;
-        let mut run = |path: &[usize], event: Event<'_>| script::in_page_event(|| dispatch(path, event));
+        let Page { dispatch, bytes, gestures, waking } = page;
+        let mut wait = None;
+        let mut deliver = |event: Option<(&[usize], Event<'_>)>| {
+            let (result, next) = script::in_page_event(|| dispatch(event));
+            wait = Some(next);
+            result
+        };
+        let mut run = |path: &[usize], event: Event<'_>| deliver(Some((path, event)));
         let result = match touch::read(bytes) {
+            _ if is_tick(bytes) => Some(deliver(None)),
             // Most contacts complete no gesture, and nothing runs.
             Some((path, contact)) => Some(match gestures.contact(contact) {
                 Some(event) => run(&path, event),
@@ -311,13 +350,21 @@ pub extern "C" fn ui_event() -> usize {
         // Then the scripts and messages, in the order they were queued.
         let emitted = emit::take();
         let scripts = script::take();
-        if !emitted.is_empty() || !scripts.is_empty() {
+        // Last, the milliseconds until the next timer, or null to stop waiting
+        // for one. Left out when no handler ran, or when there is and was none.
+        let wait = wait.filter(|next| next.is_some() || *waking);
+        if !emitted.is_empty() || !scripts.is_empty() || wait.is_some() {
             answer.push(',');
             list(emitted, &mut answer, raw);
         }
-        if !scripts.is_empty() {
+        if !scripts.is_empty() || wait.is_some() {
             answer.push(',');
             list(scripts, &mut answer, raw);
+        }
+        if let Some(next) = wait {
+            *waking = next.is_some();
+            answer.push(',');
+            answer.push_str(&next.map_or("null".to_owned(), |next| clock::whole_ms(next).to_string()));
         }
         answer.push(']');
         page.bytes = answer.into_bytes();
