@@ -157,7 +157,7 @@ impl Rule {
         let standard = i64::from(self.standard.offset.0);
         // Work in the year of t's local standard time. A rule whose daylight
         // time spans New Year has a change in the year before or after that
-        // one, so take the last change at or before t across all three.
+        // one, so pair each start with its own end across all three years.
         // Checked arithmetic keeps an extreme t from overflowing here.
         let Some(local) = t.checked_add(standard) else { return self.standard.clone() };
         let year = Date::from_days(local.div_euclid(86_400)).year();
@@ -167,20 +167,16 @@ impl Rule {
             let seconds = day.days().checked_mul(86_400)?.checked_add(i64::from(change.at))?;
             seconds.checked_sub(offset)
         };
-        let mut latest: Option<(i64, &Local)> = None;
-        for year in [year - 1, year, year + 1] {
-            for (at, local) in [
-                (instant(year, start, standard), daylight),
-                (instant(year, end, i64::from(daylight.offset.0)), &self.standard),
-            ] {
-                if let Some(at) = at {
-                    if at <= t && latest.is_none_or(|(prev, _)| at >= prev) {
-                        latest = Some((at, local));
-                    }
-                }
-            }
-        }
-        latest.map_or_else(|| self.standard.clone(), |(_, local)| local.clone())
+        let daylight_offset = i64::from(daylight.offset.0);
+        let in_daylight = [year - 1, year, year + 1].into_iter().any(|year| {
+            let Some(starts) = instant(year, start, standard) else { return false };
+            // An end that is not after the start belongs to the next year.
+            let ends = instant(year, end, daylight_offset)
+                .filter(|&ends| ends > starts)
+                .or_else(|| instant(year + 1, end, daylight_offset));
+            starts <= t && ends.is_some_and(|ends| t < ends)
+        });
+        if in_daylight { daylight.clone() } else { self.standard.clone() }
     }
 }
 

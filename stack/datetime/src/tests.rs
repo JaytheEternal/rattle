@@ -304,6 +304,28 @@ fn a_rule_whose_daylight_time_spans_new_year_uses_the_right_year() {
 }
 
 #[test]
+fn rules_whose_daylight_overlaps_or_repeats_a_change_stay_in_daylight_all_year() {
+    let local = |zone: &Zone, t| {
+        let local = zone.at(t);
+        (local.offset.seconds(), local.dst, local.abbreviation)
+    };
+    // Rule::parse accepts a rule whose daylight time runs past the next start,
+    // and one whose start and end are the same instant. Pairing each start with
+    // its own end keeps both in daylight time all year.
+    for (text, daylight) in [
+        ("STD0DST,M1.1.0/-3,M12.5.0/167", (3600, true, "DST".into())),
+        ("EST5EDT,M1.1.0/0,M1.1.0/1", (-14_400, true, "EDT".into())),
+    ] {
+        let zone = Zone::posix(text).unwrap();
+        let from = Date::new(1990, 1, 1).unwrap().days() * 86_400;
+        let to = Date::new(2039, 1, 1).unwrap().days() * 86_400;
+        for t in (from..to).step_by(3600) {
+            assert_eq!(local(&zone, t), daylight, "{text} at {t}");
+        }
+    }
+}
+
+#[test]
 fn new_rejects_out_of_range_time_without_overflow() {
     let day = Date::new(2024, 2, 29).unwrap();
     assert_eq!(DateTime::new(day, 24, 0, 0, 0, Offset::UTC), None);
