@@ -155,16 +155,32 @@ impl Rule {
     fn at(&self, t: i64) -> Local {
         let Some((daylight, start, end)) = &self.daylight else { return self.standard.clone() };
         let standard = i64::from(self.standard.offset.0);
-        let year = Date::from_days((t + standard).div_euclid(86_400)).year();
+        // Work in the year of t's local standard time. A rule whose daylight
+        // time spans New Year has a change in the year before or after that
+        // one, so take the last change at or before t across all three.
+        // Checked arithmetic keeps an extreme t from overflowing here.
+        let Some(local) = t.checked_add(standard) else { return self.standard.clone() };
+        let year = Date::from_days(local.div_euclid(86_400)).year();
         // Each change is at a local time: the start in standard time, the end in daylight time.
-        let instant = |change: &Change, offset: i64| {
-            let day = Date::nth_weekday(year, change.month, change.week, change.weekday).expect("a checked rule");
-            day.days() * 86_400 + i64::from(change.at) - offset
+        let instant = |year: i64, change: &Change, offset: i64| -> Option<i64> {
+            let day = Date::nth_weekday(year, change.month, change.week, change.weekday)?;
+            let seconds = day.days().checked_mul(86_400)?.checked_add(i64::from(change.at))?;
+            seconds.checked_sub(offset)
         };
-        let starts = instant(start, standard);
-        let ends = instant(end, i64::from(daylight.offset.0));
-        let in_daylight = if starts < ends { starts <= t && t < ends } else { !(ends <= t && t < starts) };
-        if in_daylight { daylight.clone() } else { self.standard.clone() }
+        let mut latest: Option<(i64, &Local)> = None;
+        for year in [year - 1, year, year + 1] {
+            for (at, local) in [
+                (instant(year, start, standard), daylight),
+                (instant(year, end, i64::from(daylight.offset.0)), &self.standard),
+            ] {
+                if let Some(at) = at {
+                    if at <= t && latest.is_none_or(|(prev, _)| at >= prev) {
+                        latest = Some((at, local));
+                    }
+                }
+            }
+        }
+        latest.map_or_else(|| self.standard.clone(), |(_, local)| local.clone())
     }
 }
 
