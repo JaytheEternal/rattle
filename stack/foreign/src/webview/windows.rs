@@ -25,6 +25,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::time::{Duration, Instant};
 use win32::{
     Class, Id, Limits, Message, Placement, Point, Rect, Screen, System, function, keep_classes, library, system, wide,
 };
@@ -111,6 +112,8 @@ thread_local! {
     /// The event loop is to end, and whether that is because there is no web view.
     static ENDED: Cell<bool> = const { Cell::new(false) };
     static FAILED: Cell<bool> = const { Cell::new(false) };
+    /// By when the process of WebView2 is awake (`Running::drop`), from the time that the first view is asked for.
+    static AWAKE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// A program runs, on whatever thread. One at a time in the whole process, since there is one `HIDDEN`.
@@ -539,9 +542,11 @@ fn on_top(system: &System, shown: Id, on: bool) {
 
 /// Asks for the view of a window, unless WebView2 has not started yet; then `started` does.
 fn make_view(window: u64) {
+    const LONGEST: Duration = Duration::from_millis(500);
     let Some(environment) = ENVIRONMENT.with_borrow(Clone::clone) else { return };
     let Some(shown) = named(window, |open| open.shown) else { return };
     let made = handler(com::CONTROLLER_MADE, window, view_made);
+    AWAKE.set(AWAKE.get().or_else(|| Some(Instant::now() + LONGEST)));
     // SAFETY: `environment` is WebView2's, and the handler has the interface that it wants.
     if unsafe { com::create_controller(environment.id(), shown, made.id()) } < 0 {
         fail();
@@ -580,6 +585,7 @@ fn view_made(window: u64, outcome: usize, controller: Id) {
         Some(View { controller, view })
     });
     let Some(view) = ready else { return fail() };
+    AWAKE.set(Some(Instant::now()));
     if !prepare(system, window, shown, &view) {
         // SAFETY: the controller is live, as `view` has a count on it. It is not in `OPEN`, so nobody else closes it.
         unsafe { com::close(view.controller.id()) };
@@ -1059,6 +1065,12 @@ impl Drop for Running {
                 (system.destroy_window)(shown);
             }
             (system.destroy_window)(HIDDEN.swap(null_mut(), Ordering::AcqRel));
+        }
+        // For the first view, a thread of WebView2 in this process makes another process that sleeps, and wakes it a
+        // little later. If this process ended in between, that one would sleep for good. Nothing says when it is awake:
+        // once its window is gone, a view is answered for at once. So this waits, with the windows gone already.
+        if let Some(awake) = AWAKE.take() {
+            std::thread::sleep(awake.saturating_duration_since(Instant::now()));
         }
         ENVIRONMENT.set(None);
         SHARED.set(None);

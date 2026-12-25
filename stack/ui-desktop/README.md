@@ -366,6 +366,10 @@ With some AMD drivers the pointer stands still while a window fills the screen, 
 7800 XT, and other WebView2 and Chromium apps have it too. Starting the program with
 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--disable-direct-composition` avoids it.
 
+A program that ends before its first page is there takes up to half a second longer, with its windows gone: WebView2
+starts a process asleep and wakes it from this program. On a very slow computer that can be too short, and the process
+stays, asleep, until the user logs out.
+
 A `child` window stays in front of the one that opens it and closes with it, but does not move with it. WebView2 says
 that the user asked for a page, not that it was by a click on a link: for a few seconds after a click or a key, a script
 of the page can open the browser too.
