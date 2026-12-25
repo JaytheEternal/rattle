@@ -802,6 +802,10 @@ lessons:
     cause: stack/cargo-rattle grew to over 500 Python tests while the stack job of the pull request ran only the Rust crates, so a green pull request said nothing about them and only tools/check.py ran them (found 22 Dec 2026)
     prevention: A folder of tests lands with the CI step that runs it; tools/check.py names for each step the CI job that runs the same command, and a test compares the two, so --before-ci can leave out only what CI runs
     guards: [.github/scripts/test_check.py in the repo checks job, the cargo rattle step of the stack job in antt.yml]
+  the-same-failed-runs-took-every-read:
+    cause: The pump gave its job reads to whoever had waited longest among the failed runs, so a dozen that may not start again kept every other one unread at every sweep
+    prevention: The line begins further on at every ten minutes and only its start is read, held by a test with more failed runs than reads
+    guards: [.github/scripts/test_ci_slots.py in the repo checks job]
   the-slot-step-missed-a-new-import:
     cause: 'ci_slots.py began to import red_runs.py (#1952) while the slot step of antt.yml still fetched ci_slots.py alone, so "does this touch antt" failed on every pull request based on the new main (25 Dec 2026); the pull request itself ran the old base''s copy and passed'
     prevention: The step fetches every file its script imports, and a test imports it from those files alone
