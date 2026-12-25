@@ -10,7 +10,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
@@ -114,6 +114,8 @@ pub(super) struct Seen {
     pub(super) shown: bool,
     /// It has the keyboard, or gets it as soon as the program is the one in use. A test program often is not.
     pub(super) in_front: bool,
+    /// None of the program's other windows lies over it.
+    pub(super) uppermost: bool,
     /// It has a title bar.
     pub(super) framed: bool,
     /// Its page is exactly as large as the screen that it is on, and in the same place.
@@ -367,11 +369,13 @@ impl Driver {
     fn place(&mut self) {
         const KEEP_SIZE_AND_ORDER: u32 = 0x01 | 0x04 | 0x10;
         for (window, (x, y)) in (1..).zip(PLACES) {
-            let shown = find(TITLES[window as usize - 1]);
+            let shown = find(Some(TITLES[window as usize - 1]));
             let (outer, seen, scale) = (window_rect(shown), seen_rect(shown), main_scale());
             let (x, y) = ((x * scale) as i32 + outer.left - seen.left, (y * scale) as i32 + outer.top - seen.top);
             // SAFETY: the window is one of this thread's.
             unsafe { SetWindowPos(shown, null_mut(), x, y, 0, 0, KEEP_SIZE_AND_ORDER) };
+            // SAFETY: a call with no pointer but the window. It is on the main screen now, so this is a second source.
+            assert_eq!(f64::from(unsafe { GetDpiForWindow(shown) }) / 96.0, scale, "the scale of the main screen");
             self.page(window, |page| page.shown = Some(shown));
         }
         self.last = Instant::now();
@@ -479,7 +483,7 @@ impl Program for Driver {
 
     fn next(&mut self) -> Option<(u64, Act)> {
         let opening = matches!(self.to_do.front(), Some((_, Act::Open(_))));
-        if (opening || self.placed) && let Some(next) = self.to_do.pop_front() {
+        if (opening || self.placed || self.ended) && let Some(next) = self.to_do.pop_front() {
             self.last = Instant::now();
             return Some(next);
         }
@@ -499,21 +503,22 @@ impl Program for Driver {
         step.unwrap_or_else(|failed| {
             self.notes.borrow_mut().failed = Some(failed);
             self.ended = true;
-            self.to_do.push_back((2, Act::Close));
+            self.to_do = VecDeque::from([(2, Act::Close)]);
             Some((1, Act::Close))
         })
     }
 }
 
-/// This process's window with this title.
-fn find(title: &str) -> Id {
-    let (class, text) = (wide("OpenRattleWebView"), wide(title));
+/// This process's window with this title, or its uppermost one. Windows goes through them from the top down.
+fn find(title: Option<&str>) -> Id {
+    let (class, text) = (wide("OpenRattleWebView"), title.map(wide));
+    let text = text.as_ref().map_or(null(), |text| text.as_ptr());
     let mut found = null_mut();
     loop {
         let mut process = 0;
-        // SAFETY: both texts end in a zero, and `process` is valid for the call.
+        // SAFETY: a text ends in a zero, or is null for any title, and `process` is valid for the call.
         unsafe {
-            found = FindWindowExW(null_mut(), found, class.as_ptr(), text.as_ptr());
+            found = FindWindowExW(null_mut(), found, class.as_ptr(), text);
             GetWindowThreadProcessId(found, &mut process);
         }
         assert!(!found.is_null(), "no window with the title {title:?}");
@@ -585,6 +590,7 @@ fn state(shown: Id, said: Said) -> Seen {
         on_top: extended & ON_TOP != 0,
         shown: visible,
         in_front: front,
+        uppermost: find(None) == shown,
         framed,
         fills_screen: outer == screen.all && (page.right, page.bottom) == whole,
         inner: said.inner,

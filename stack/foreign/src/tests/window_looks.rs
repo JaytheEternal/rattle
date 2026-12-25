@@ -365,3 +365,17 @@ fn full_screen_moved_to_another_screen_fills_that_one() {
             s.framed, "found {s:?}")),
     ]);
 }
+
+#[test]
+fn leaving_full_screen_after_maximize_does_not_bring_the_window_to_the_front() {
+    run_windows(true, vec![
+        user(1, How::Maximize),
+        act(1, Act::FullScreen(true)),
+        look(1, |s| assert!(s.fills_screen, "found {s:?}")),
+        act(2, Act::Focus),
+        look(2, |s| assert!(s.in_front && s.uppermost, "found {s:?}")),
+        act(1, Act::FullScreen(false)),
+        look(1, |s| assert!(s.maximized && !s.fills_screen && !s.in_front, "found {s:?}")),
+        look(2, |s| assert!(s.in_front && s.uppermost, "found {s:?}")),
+    ]);
+}

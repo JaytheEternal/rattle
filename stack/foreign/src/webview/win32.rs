@@ -96,6 +96,14 @@ pub(super) struct Limits {
     pub(super) largest: [i32; 2],
 }
 
+/// `WINDOWPOS`: how a window is about to change.
+#[repr(C)]
+pub(super) struct Change {
+    pub(super) windows: [Id; 2],
+    pub(super) place_and_size: [i32; 4],
+    pub(super) flags: u32,
+}
+
 #[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: Id, flags: u32) -> Id;

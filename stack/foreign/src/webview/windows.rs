@@ -27,7 +27,8 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 use win32::{
-    Class, Id, Limits, Message, Placement, Point, Rect, Screen, System, function, keep_classes, library, system, wide,
+    Change, Class, Id, Limits, Message, Placement, Point, Rect, Screen, System, function, keep_classes, library, system,
+    wide,
 };
 
 const DESTROY: u32 = 0x02;
@@ -39,6 +40,7 @@ const CLOSE: u32 = 0x10;
 const SHOWN: u32 = 0x18;
 const SETTING_CHANGED: u32 = 0x1A;
 const GET_LIMITS: u32 = 0x24;
+const PLACE_CHANGES: u32 = 0x46;
 const SCREENS_CHANGED: u32 = 0x7E;
 const SCALE_CHANGED: u32 = 0x02E0;
 /// To the hidden window: ask the program what it wants done.
@@ -75,6 +77,8 @@ struct Open {
     full: bool,
     /// How it was before it filled the screen; `None` while it does not.
     before: Option<Before>,
+    /// It is leaving the maximized state, and is not to come out over other windows.
+    keeps_order: bool,
     /// What `Act::Dark` asked for last.
     dark: Option<bool>,
 }
@@ -402,14 +406,16 @@ fn system_dark(system: &System) -> bool {
 }
 
 /// Leaves the maximized state, so that a new size or place is what the window is left with. Only a window that really
-/// is maximized is told to: for a hidden one the call would show it.
+/// is maximized is told to: for a hidden one the call would show it. The window does not get the keyboard, and stays in
+/// front of or behind other windows as it was: Windows would bring it out over them, so `procedure` says no to that.
 fn leave_maximized(system: &System, shown: Id) {
-    const RESTORED: i32 = 9;
-    // SAFETY: the window is live and belongs to this thread, and it is asked to restore only when it really is
-    // maximized.
+    const RESTORED_NOT_ACTIVE: i32 = 4;
+    // SAFETY: a call with no pointers.
     if unsafe { (system.is_maximized)(shown) } != 0 {
-        // SAFETY: as above.
-        unsafe { (system.show_window)(shown, RESTORED) };
+        _ = which(shown, |open| open.keeps_order = true);
+        // SAFETY: the window is live and belongs to this thread, and it really is maximized.
+        unsafe { (system.show_window)(shown, RESTORED_NOT_ACTIVE) };
+        _ = which(shown, |open| open.keeps_order = false);
     }
 }
 
@@ -493,6 +499,7 @@ fn open(system: &System, window: u64, new: &Window) {
         new_place: false,
         full: false,
         before: None,
+        keeps_order: false,
         dark: None,
     };
     OPEN.with_borrow_mut(|open| open.push(new));
@@ -951,6 +958,15 @@ unsafe extern "system" fn procedure(shown: Id, message: u32, first: usize, secon
                 program(|program| program.happened(window, Happened::Closed));
                 wake();
             }
+        }
+        PLACE_CHANGES => {
+            const KEEP_ORDER: u32 = 0x0004;
+            if which(shown, |open| open.keeps_order) == Some(true) {
+                // SAFETY: with this message, `second` points at a change that is ours to change until this returns.
+                unsafe { (*(second as *mut Change)).flags |= KEEP_ORDER };
+            }
+            // SAFETY: the message as it came, but for the order.
+            return unsafe { (system.default_procedure)(shown, message, first, second) };
         }
         GET_LIMITS => {
             // One that fills the screen is as large as that, whatever its smallest size.

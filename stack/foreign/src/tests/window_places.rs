@@ -179,6 +179,23 @@ fn a_size_while_maximized_leaves_maximized_and_takes_the_size() {
 }
 
 #[test]
+fn a_size_or_position_while_maximized_does_not_bring_the_window_to_the_front() {
+    for change in [Act::Size(520.0, 360.0), Act::Position(320.0, 240.0)] {
+        run_windows(true, vec![
+            user(1, How::Maximize),
+            look(1, |s| assert!(s.maximized, "found {s:?}")),
+            act(2, Act::Focus),
+            look(2, |s| assert!(s.in_front && s.uppermost, "found {s:?}")),
+            act(1, change),
+            look(1, |s| assert!(!s.maximized && !s.in_front, "found {s:?}")),
+            look(2, |s| assert!(s.in_front && s.uppermost, "found {s:?}")),
+            act(1, Act::Focus),
+            look(1, |s| assert!(s.in_front && s.uppermost, "found {s:?}")),
+        ]);
+    }
+}
+
+#[test]
 fn a_size_while_minimized_waits_until_it_comes_back() {
     run_windows(true, vec![
         user(1, How::Minimize),
