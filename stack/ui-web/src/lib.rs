@@ -15,20 +15,27 @@ use ui_state::runtime::{App, Runtime};
 mod clock;
 pub mod console;
 pub mod emit;
+pub mod frames;
 pub mod geo;
 pub mod hydration;
 pub mod js;
 pub mod languages;
 pub mod lazy;
 pub mod notify;
+pub mod print;
 pub mod script;
+pub mod share;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stream;
 mod touch;
 mod typed;
+pub mod vibrate;
+pub mod window;
+pub mod workers;
 
 pub use clock::ui_clock;
 pub use languages::languages;
+pub use window::{environment, report};
 
 /// The browser host, `ui.js`: it mounts an app and draws its frames. A
 /// server that sends the page serves this text as `/ui.js`.
@@ -221,9 +228,24 @@ pub fn event(mut input: &[u8]) -> Option<(Vec<usize>, Event<'_>)> {
     Some((path, event))
 }
 
-// Delivers an event or, with none, runs the timers that are due. Then how long
-// until the next one is.
-type Dispatch = dyn FnMut(Option<(&[usize], Event<'_>)>) -> (EventResult, Option<Duration>);
+/// The frame kind of the answer to an awaited page call (`js::Reply`). The
+/// call's number takes the place of the path length; the answer's JSON follows.
+const ANSWER: u32 = 255;
+
+fn answer(mut input: &[u8]) -> Option<(u32, &str)> {
+    if word(&mut input)? != ANSWER {
+        return None;
+    }
+    Some((word(&mut input)?, std::str::from_utf8(input).ok()?))
+}
+
+enum Input<'a, 'b> {
+    Event(&'a [usize], Event<'b>),
+    Tick,
+    Resume,
+}
+
+type Dispatch = dyn FnMut(Input<'_, '_>) -> (EventResult, Option<Duration>);
 
 struct Page {
     dispatch: Box<Dispatch>,
@@ -255,13 +277,14 @@ pub fn start<A: App + 'static>(state: A::State) -> usize {
     tree(app.shown(), &mut frame);
     let len = frame.len();
     PAGE.set(Some(Page {
-        dispatch: Box::new(move |event| {
-            let result = match event {
-                Some((path, event)) => {
-                    app.set_now(time());
-                    app.event_at(path, event)
-                }
-                None => EventResult { control: Control::default(), patches: app.tick(time()) },
+        dispatch: Box::new(move |input| {
+            if !matches!(input, Input::Tick) {
+                app.set_now(time());
+            }
+            let result = match input {
+                Input::Event(path, event) => app.event_at(path, event),
+                Input::Tick => EventResult { control: Control::default(), patches: app.tick(time()) },
+                Input::Resume => EventResult { control: Control::default(), patches: app.resume() },
             };
             (result, app.wait())
         }),
@@ -321,20 +344,25 @@ pub extern "C" fn ui_event() -> usize {
         let Some(page) = slot else { return 0 };
         let Page { dispatch, bytes, gestures, waking } = page;
         let mut wait = None;
-        let mut deliver = |event: Option<(&[usize], Event<'_>)>| {
-            let (result, next) = script::in_page_event(|| dispatch(event));
+        let mut run = |input: Input<'_, '_>| {
+            let (result, next) = script::in_page_event(|| dispatch(input));
             wait = Some(next);
             result
         };
-        let mut run = |path: &[usize], event: Event<'_>| deliver(Some((path, event)));
-        let result = match touch::read(bytes) {
-            _ if is_tick(bytes) => Some(deliver(None)),
-            // Most contacts complete no gesture, and nothing runs.
-            Some((path, contact)) => Some(match gestures.contact(contact) {
-                Some(event) => run(&path, event),
-                None => EventResult { control: Control::default(), patches: Ok(Vec::new()) },
-            }),
-            None => read(bytes, run),
+        let result = if is_tick(bytes) {
+            Some(run(Input::Tick))
+        } else if let Some((id, detail)) = answer(bytes) {
+            js::settle(id, detail);
+            Some(run(Input::Resume))
+        } else {
+            match touch::read(bytes) {
+                // Most contacts complete no gesture, and nothing runs.
+                Some((path, contact)) => Some(match gestures.contact(contact) {
+                    Some(event) => run(Input::Event(&path, event)),
+                    None => EventResult { control: Control::default(), patches: Ok(Vec::new()) },
+                }),
+                None => read(bytes, |path, event| run(Input::Event(path, event))),
+            }
         };
         let Some(result) = result else { return 0 };
         let flag = |on: bool| if on { "true," } else { "false," };
@@ -389,6 +417,7 @@ pub extern "C" fn ui_log() -> usize {
 pub extern "C" fn ui_stop() {
     hydration::SEED.set(Vec::new());
     languages::clear();
+    window::clear();
     emit::take();
     console::take();
     devtools::detach_all();

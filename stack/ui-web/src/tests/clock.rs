@@ -1,6 +1,6 @@
 use super::{dispatch, frame};
 use crate::clock::whole_ms;
-use crate::{TICK, contents, start, ui_clock, ui_stop};
+use crate::{ANSWER, TICK, contents, start, ui_clock, ui_stop};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -67,6 +67,20 @@ fn each_answer_says_when_the_next_timer_is_due_until_there_is_none() {
     // Once, null tells the host to stop waiting.
     assert_eq!(answer(70_150.0, &click), "[false,false,[],[],[],null]");
     assert_eq!(answer(70_300.0, &tick), "[false,false,[]]");
+    ui_stop();
+}
+
+#[test]
+fn a_page_reply_keeps_the_timer_deadline_without_running_the_timer() {
+    ui_clock(0.0);
+    start::<Clock>(State::default());
+    let click = frame(&[0, 0, 6, 7], &[]);
+    assert_eq!(answer(0.0, &click), "[false,false,[],[],[],100]");
+    // A late reply can arrive even after its handler has gone away.
+    assert_eq!(answer(40.0, &frame(&[ANSWER, 1], b"null")), "[false,false,[],[],[],60]");
+    assert_eq!(answer(100.0, &frame(&[ANSWER, 2], b"null")), "[false,false,[],[],[],0]");
+    let tick = frame(&[TICK, 0, 0, 0], &[]);
+    assert_eq!(answer(100.0, &tick), r#"[false,false,[["text",[0],"1"]],[],[],100]"#);
     ui_stop();
 }
 
