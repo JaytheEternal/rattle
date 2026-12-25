@@ -382,6 +382,8 @@ enforcement:
   - test:.github/scripts/test_check.py::test_every_folder_of_python_tests_in_stack_has_a_step
   - test:.github/scripts/test_check.py::test_ci_runs_what_check_runs
   - workflow:.github/workflows/antt.yml::The tests of cargo rattle
+  the-same-failed-runs-took-every-read:
+  - test:.github/scripts/test_ci_slots.py::test_a_run_behind_a_dozen_failed_ones_is_read_within_two_sweeps
   the-slot-step-missed-a-new-import:
   - test:.github/scripts/test_ci_slots.py::test_the_admit_step_fetches_every_file_it_imports
   three-dot-diff-hides-merge-result:
