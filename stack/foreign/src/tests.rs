@@ -119,7 +119,7 @@ mod webview {
     use std::thread;
 
     /// The tests share a process, in which one program runs at a time.
-    fn turn() -> MutexGuard<'static, ()> {
+    pub(super) fn turn() -> MutexGuard<'static, ()> {
         static TURN: Mutex<()> = Mutex::new(());
         TURN.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -252,3 +252,13 @@ mod prng {
         assert!(ones.abs_diff(4_194_304) < 8_700, "{ones} one bits in a MiB");
     }
 }
+
+#[cfg(windows)]
+mod windows_kit;
+
+#[cfg(windows)]
+mod window_commands;
+#[cfg(windows)]
+mod window_looks;
+#[cfg(windows)]
+mod window_places;
